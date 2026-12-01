@@ -239,6 +239,9 @@ impl State {
         self.feedback.set_enabled(self.config.animations && super::feedback::motion_allowed());
         if let Some((sprite, geometry)) = &self.backdrop {
             super::glass::Lens::sync(&mut self.glass, sprite, geometry, s);
+            if let Some(glass) = &self.glass {
+                let _ = glass.resize(self.size);
+            }
             let _ = sprite.SetIsVisible((self.config.blur || self.glass.is_some()) && self.hide < 0.99);
             let _ = sprite.SetOffset(Vector3 { X: rect.0, Y: rect.1, Z: 0.0 });
             let size = Vector2 { X: rect.2 - rect.0, Y: rect.3 - rect.1 };
