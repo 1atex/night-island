@@ -85,6 +85,7 @@ impl App {
                     LPARAM(0),
                 );
             },
+            view::Sid::DockSource => cmd::shell_open("https://github.com/gelenmedya/rustyfiles", None),
             view::Sid::DockTaskbar => cmd::shell_open("ms-settings:taskbar", None),
             view::Sid::DockMonitor => {
                 let monitors = desktop::monitors();
@@ -402,6 +403,18 @@ fn activate_window(window: &desktop::Window, toggle: bool) {
 }
 
 pub(in crate::island) fn handle_request(hwnd: HWND, command: usize) {
+    if command == crate::ui::dock_islands::SETTINGS {
+        with_app(|a| {
+            if let Some(group) = view::GROUPS.iter().position(|g| g.name == "Desktop dock") {
+                a.open_settings_at(group);
+            }
+        });
+        return;
+    }
+    if command == crate::ui::dock_islands::WEATHER {
+        with_app(|a| a.open_tab(view::Tab::Weather));
+        return;
+    }
     if command == crate::platform::taskbar_pins::REQUEST_IMPORT {
         crate::platform::taskbar_pins::start(hwnd, true);
         return;

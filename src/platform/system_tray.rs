@@ -22,6 +22,18 @@ fn overflow() -> Option<HWND> {
         .find_map(|class| unsafe { FindWindowW(class, None).ok().filter(|hwnd| IsWindowVisible(*hwnd).as_bool()) })
 }
 
+pub fn toggle_at(anchor: (i32, i32)) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(error) = show(anchor) {
+            crate::log_warn!("System tray unavailable: {error}");
+        }
+        BUSY.store(false, Ordering::Release);
+    });
+}
+
 pub fn is_open() -> bool {
     overflow().is_some() || BUSY.load(Ordering::Acquire)
 }

@@ -512,6 +512,11 @@ fn phrase(s: &str) -> Option<&'static str> {
         "Add" => "Добавить",
         "Monitor" => "Монитор",
         "Desktop dock" => "Нижний док",
+        "Three islands (RustyFiles)" => "Три островка (RustyFiles)",
+        "Start and search on the left, apps in the centre, system controls on the right." => {
+            "Пуск и поиск слева, приложения в центре, системные элементы справа."
+        }
+        "RustyFiles source and MIT license" => "Исходники RustyFiles и лицензия MIT",
         "Enable desktop dock" => "Включить нижний док",
         "One process with Island. Enable after closing your other dock." => {
             "Работает внутри Island. Перед включением закрой другой док."

@@ -74,6 +74,7 @@ struct State {
     hwnd: HWND,
     parent: HWND,
     config: DockSettings,
+    islands: Option<super::dock_islands::Islands>,
     gpu: Gpu,
     content: Layer,
     backdrop: Option<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
@@ -108,6 +109,7 @@ struct State {
     leave_at: Instant,
     scanned_at: Instant,
     hidden: bool,
+    reveal: f32,
     suppressed: bool,
     fullscreen: bool,
     offset: usize,
@@ -199,6 +201,15 @@ pub(super) fn paint_material(
 ) -> Result<()> {
     let (r, g, b) = crate::ui::theme::hsv(config.tint_hue, config.tint_saturation, config.tint_brightness);
     let opacity = if config.blur { config.blur_opacity } else { config.opacity };
+    if config.three_islands {
+        p.fill_round_gradient(
+            panel,
+            radius,
+            rgba(0.13, 0.14, 0.17, opacity.max(0.45)),
+            rgba(0.08, 0.085, 0.10, opacity.max(0.45)),
+        )?;
+        return p.stroke_round_rect(panel, radius, 0.65 * s, rgba(1.0, 1.0, 1.0, 0.16));
+    }
     match material {
         Material::ClearGlass => {
             let alpha = 0.15 + 0.18 * opacity;
@@ -355,7 +366,7 @@ impl State {
     fn load_icons(&mut self) {
         let requested = (self.config.icon_size as f32 * self.config.zoom * self.scale).ceil() as u32;
         let slots = capacity(
-            (self.monitor.work.right - self.monitor.work.left) as f32,
+            (self.dock_area().right - self.dock_area().left) as f32,
             self.scale,
             self.config.icon_size as f32,
             self.config.zoom,
@@ -409,6 +420,7 @@ impl State {
     fn set_suppressed(&mut self, suppressed: bool) {
         if suppressed != self.suppressed {
             self.suppressed = suppressed;
+            self.sync_islands(self.reveal);
             self.enable_shortcut();
             if suppressed {
                 if self.switcher.as_ref().is_some_and(|s| !s.keyboard()) {
@@ -446,8 +458,48 @@ impl State {
         }
     }
 
+    fn dock_area(&self) -> windows::Win32::Foundation::RECT {
+        if self.config.three_islands {
+            super::dock_islands::plan(self.monitor.work, self.scale, self.config.icon_size, self.config.margin).middle
+        } else {
+            self.monitor.work
+        }
+    }
+
+    fn sync_islands(&mut self, hide: f32) {
+        if !self.config.three_islands {
+            self.islands.take();
+            return;
+        }
+        if self.islands.is_none()
+            && let Ok(c) = self.content.sprite.Compositor()
+        {
+            match super::dock_islands::Islands::new(self.parent, &c, &self.gpu) {
+                Ok(islands) => self.islands = Some(islands),
+                Err(error) => crate::log_warn!("Dock side islands unavailable: {error}"),
+            }
+        }
+        let plan = super::dock_islands::plan(self.monitor.work, self.scale, self.config.icon_size, self.config.margin);
+        if let Some(islands) = &mut self.islands {
+            islands.sync(
+                &plan,
+                self.scale,
+                &self.config,
+                hide,
+                self.allowed_visible && !self.suppressed,
+                self.capture_hidden.get(),
+            );
+        }
+    }
+
     fn panel_radius(&self) -> f32 {
-        (if self.glass.is_some() { (self.config.icon_size as f32 * 0.35).clamp(8.0, 20.0) } else { 22.0 }) * self.scale
+        (if self.config.three_islands {
+            24.0
+        } else if self.glass.is_some() {
+            (self.config.icon_size as f32 * 0.35).clamp(8.0, 20.0)
+        } else {
+            22.0
+        }) * self.scale
     }
 
     fn icon_spacing(&self) -> f32 {
@@ -466,7 +518,7 @@ impl State {
         if let Some(monitor) = monitors.iter().find(|m| m.device == self.config.monitor).or_else(|| monitors.first()) {
             self.monitor = monitor.clone();
         }
-        let area = self.monitor.work;
+        let area = self.dock_area();
         let icon = self.config.icon_size as f32;
         let count = (self.entries.len() + usize::from(self.config.show_add)).max(1).min(capacity(
             (area.right - area.left) as f32,
@@ -519,6 +571,7 @@ impl State {
 
     fn render(&mut self) {
         if self.suppressed {
+            self.sync_islands(1.0);
             self.frame_pending = false;
             self.frame_timers.update(FRAME, false);
             unsafe {
@@ -531,14 +584,14 @@ impl State {
         let width = self.size.0 as f32;
         let height = self.size.1 as f32;
         let slots = capacity(
-            (self.monitor.work.right - self.monitor.work.left) as f32,
+            (self.dock_area().right - self.dock_area().left) as f32,
             s,
             self.config.icon_size as f32,
             self.config.zoom,
         )
         .saturating_sub(usize::from(self.config.show_add));
         let count = self.entries.len().saturating_sub(self.offset).min(slots);
-        let spacing = self.icon_spacing();
+        let mut spacing = self.icon_spacing();
         let pitch = icon + spacing;
         let shown = count + usize::from(self.config.show_add || self.entries.is_empty());
         let boundary = (0..count).find(|n| {
@@ -548,6 +601,7 @@ impl State {
         let gap = if self.config.separator && boundary.is_some() { self.divider_gap() } else { 0.0 };
         let base_left = (width - shown as f32 * pitch - gap) / 2.0;
         let hide = self.feedback.follow(10_000, if self.hidden { 1.0 } else { 0.0 }, 0.0, 280).clamp(0.0, 1.0);
+        self.reveal = hide;
         let bottom = height - (self.config.margin as f32 + 12.0) * s;
         let shift = hide * (icon * self.config.zoom + (self.config.margin as f32 + 24.0) * s);
         let mut sizes = Vec::new();
@@ -556,8 +610,12 @@ impl State {
             let strength = self.pointer.filter(|_| self.config.zoom > 1.0).map_or(0.0, |p| {
                 let center =
                     base_left + (n as f32 + 0.5) * pitch + if boundary.is_some_and(|b| n >= b) { gap } else { 0.0 };
-                let distance = ((p.0 - center) / (pitch * 1.8)).abs().min(1.0);
-                let horizontal = 0.5 + 0.5 * (std::f32::consts::PI * distance).cos();
+                let horizontal = if self.config.three_islands {
+                    super::dock_islands::bell(p.0 - center, pitch)
+                } else {
+                    let distance = ((p.0 - center) / (pitch * 1.8)).abs().min(1.0);
+                    0.5 + 0.5 * (std::f32::consts::PI * distance).cos()
+                };
                 let vertical =
                     crate::ui::reveal::smooth_range(p.1, bottom - icon * self.config.zoom - 28.0 * s, bottom - icon);
                 horizontal * vertical
@@ -566,12 +624,26 @@ impl State {
             let zoom = self.feedback.follow(id, strength, 0.0, 180).clamp(0.0, 1.0);
             sizes.push(icon * (1.0 + (self.config.zoom - 1.0) * zoom));
         }
-        let (side_pad, vertical_pad) = if self.glass.is_some() {
+        let (side_pad, vertical_pad) = if self.config.three_islands {
+            (12.0 * s, 12.0 * s)
+        } else if self.glass.is_some() {
             let inset = (icon * 0.17).clamp(4.0 * s, 9.0 * s);
             (inset, inset)
         } else {
             (14.0 * s, 10.0 * s)
         };
+        if self.config.three_islands {
+            let gaps = shown.saturating_sub(1) as f32;
+            let sum = sizes.iter().sum::<f32>();
+            let room = (width - 2.0 * side_pad - gap - 4.0 * s).max(1.0);
+            if gaps > 0.0 {
+                spacing = ((room - sum) / gaps).clamp(2.0 * s, spacing);
+            }
+            let factor = ((room - gaps * spacing).max(1.0) / sum.max(1.0)).min(1.0);
+            for size in &mut sizes {
+                *size *= factor;
+            }
+        }
         let total = sizes.iter().sum::<f32>() + shown.saturating_sub(1) as f32 * spacing + gap + 2.0 * side_pad;
         let left = (width - total) / 2.0;
         self.panel = (left, bottom - icon - vertical_pad + shift, left + total, bottom + vertical_pad + shift);
@@ -611,6 +683,7 @@ impl State {
             hint.is_some() && !self.dragging && hide < 0.01 && !self.preview.as_ref().is_some_and(|p| p.is_open());
         self.hint_alpha = self.feedback.follow(10_001, f32::from(show_hint), 0.0, 160).clamp(0.0, 1.0);
         let label = self.label_rect();
+        self.sync_islands(hide);
         if let Some((backdrop, geometry)) = &self.backdrop {
             let _ = backdrop.SetIsVisible((self.config.blur || self.glass.is_some()) && hide < 0.99);
             let _ = backdrop.SetOffset(Vector3 { X: self.panel.0, Y: self.panel.1, Z: 0.0 });
@@ -687,7 +760,7 @@ impl State {
         let bottom = height - (self.config.margin as f32 + 12.0) * s;
         let shift = hide * (icon * self.config.zoom + (self.config.margin as f32 + 24.0) * s);
         let slots = capacity(
-            (self.monitor.work.right - self.monitor.work.left) as f32,
+            (self.dock_area().right - self.dock_area().left) as f32,
             s,
             self.config.icon_size as f32,
             self.config.zoom,
@@ -714,7 +787,9 @@ impl State {
             let target = self.entries.get(i).map_or("__add", |entry| entry.pin.target.as_str());
             let glow = self.feedback.sample(
                 motion_key(target, 6),
-                if active {
+                if self.config.three_islands {
+                    if self.hover == Some(i) { 0.8 } else { 0.0 }
+                } else if active {
                     1.0
                 } else if self.hover == Some(i) {
                     0.5
@@ -776,11 +851,23 @@ impl State {
                 );
                 if running > 0.001 {
                     let cx = (rect.0 + rect.2) / 2.0;
-                    let (offset, radius) = if self.glass.is_some() { (2.7, 1.35) } else { (6.0, 2.0) };
+                    let (offset, radius) = if self.config.three_islands {
+                        (7.0, 2.0)
+                    } else if self.glass.is_some() {
+                        (2.7, 1.35)
+                    } else {
+                        (6.0, 2.0)
+                    };
                     let _ = p.fill_ellipse(
                         cx,
                         bottom + shift + offset * s,
-                        if active { radius * 1.5 } else { radius } * s,
+                        (if active && self.config.three_islands {
+                            7.0
+                        } else if active {
+                            radius * 1.5
+                        } else {
+                            radius
+                        }) * s,
                         radius * s,
                         rgba(1.0, 1.0, 1.0, (if active { 0.95 } else { 0.5 }) * running),
                     );
@@ -1168,6 +1255,7 @@ impl State {
     }
 
     fn pulse(&mut self) {
+        self.sync_islands(self.reveal);
         if self.update_suppression() {
             if self.shortcut.is_some() && (!self.fullscreen || self.config.fullscreen_alt_tab) {
                 self.scan = desktop::cached_windows();
@@ -1201,12 +1289,15 @@ impl State {
         if let Some(switcher) = &self.switcher {
             switcher.prune();
         }
-        let preview_open = self.switcher.is_some() || self.preview.as_ref().is_some_and(|p| p.is_open());
+        let preview_open = self.switcher.is_some()
+            || self.preview.as_ref().is_some_and(|p| p.is_open())
+            || (self.config.three_islands && crate::platform::system_tray::is_open());
         let point = ((pt.x - self.origin.0) as f32, (pt.y - self.origin.1) as f32);
-        let near = inside(
-            (0.0, self.panel.1.min(self.size.1 as f32 - 12.0 * self.scale), self.size.0 as f32, self.size.1 as f32),
-            point,
-        );
+        let near = self.islands.as_ref().is_some_and(|islands| islands.near(pt))
+            || inside(
+                (0.0, self.panel.1.min(self.size.1 as f32 - 12.0 * self.scale), self.size.0 as f32, self.size.1 as f32),
+                point,
+            );
         if near || preview_open || self.menu_open || self.pressed.is_some() {
             self.leave_at = Instant::now();
         }
@@ -1445,7 +1536,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 state.hide_preview();
                 let down = ((wparam.0 >> 16) as i16) < 0;
                 let slots = capacity(
-                    (state.monitor.work.right - state.monitor.work.left) as f32,
+                    (state.dock_area().right - state.dock_area().left) as f32,
                     state.scale,
                     state.config.icon_size as f32,
                     state.config.zoom,
@@ -1535,6 +1626,14 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 impl Dock {
+    pub fn snow_ledges(&self) -> Vec<(f32, f32, f32, f32, f32)> {
+        let mut roofs: Vec<_> = self.snow_ledge().into_iter().collect();
+        if let Some(islands) = &self.state.islands {
+            roofs.extend(islands.snow_ledges());
+        }
+        roofs
+    }
+
     pub fn snow_ledge(&self) -> Option<(f32, f32, f32, f32, f32)> {
         if !unsafe { IsWindowVisible(self.state.hwnd) }.as_bool() {
             return None;
@@ -1602,6 +1701,7 @@ impl Dock {
             hwnd,
             parent,
             config: config.clone(),
+            islands: None,
             gpu: gpu.popup(),
             content,
             backdrop,
@@ -1636,6 +1736,7 @@ impl Dock {
             leave_at: Instant::now(),
             scanned_at: Instant::now(),
             hidden: false,
+            reveal: 0.0,
             suppressed: false,
             fullscreen: false,
             offset: 0,
@@ -1686,6 +1787,7 @@ impl Dock {
         self.state.switcher.take();
         self.state.finish_flight();
         self.state.config = config.clone();
+        self.state.sync_islands(self.state.reveal);
         self.state.pending_switch = None;
         self.state.configure_shortcut();
         self.state.feedback.set_enabled(config.animations && motion_allowed());
@@ -1803,6 +1905,9 @@ impl Dock {
 
     pub fn set_capture_hidden(&self, hidden: bool) {
         self.state.capture_hidden.set(hidden);
+        if let Some(islands) = &self.state.islands {
+            islands.set_capture(hidden);
+        }
         if let Some(flight) = &self.state.flight {
             flight.set_capture(hidden);
         }
@@ -1839,6 +1944,7 @@ impl Dock {
 
 impl Drop for Dock {
     fn drop(&mut self) {
+        self.state.islands.take();
         self.state.file_registration.take();
         self.state.shortcut.take();
         self.state.switcher.take();
@@ -2568,6 +2674,179 @@ pub(super) mod tests {
         );
         assert!(energies[0] > 15.0, "Backdrop fixture must be visible: {energies:?}");
         assert!(energies[1] < energies[0] * 0.6, "Host backdrop must reduce stripe detail: {energies:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Creates isolated three-island Dock windows and exports a native preview"]
+    fn native_three_island_dock_layout_capture_and_cleanup() -> Result<()> {
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn, PtInRegion};
+        use windows::Win32::System::WinRT::*;
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        struct Runtime;
+        impl Drop for Runtime {
+            fn drop(&mut self) {
+                unsafe {
+                    RoUninitialize();
+                }
+            }
+        }
+        let _runtime = Runtime;
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?
+        };
+        let compositor = Compositor::new()?;
+        let gpu = Gpu::new(&compositor)?;
+        let parent = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("Three-island test owner"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?
+        };
+        struct Owner(HWND);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _owner = Owner(parent);
+        let mut config = DockSettings {
+            enabled: true,
+            three_islands: true,
+            animations: false,
+            show_running: false,
+            hide_fullscreen: false,
+            zoom: 1.55,
+            ..Default::default()
+        };
+        for path in [
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Windows\System32\Taskmgr.exe",
+        ] {
+            config.add(Pin::from_path(path));
+        }
+        let mut dock = Dock::create(parent, &compositor, &gpu, &config, false)?;
+        let handles = dock.state.islands.as_ref().unwrap().handles();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            dock.state.scale = scale;
+            dock.state.layout();
+            dock.state.render();
+            let area = dock.state.dock_area();
+            let panel = dock.state.panel;
+            assert!(dock.state.origin.0 as f32 + panel.0 >= area.left as f32);
+            assert!(dock.state.origin.0 as f32 + panel.2 <= area.right as f32);
+            for hwnd in handles {
+                let rgn = unsafe { CreateRectRgn(0, 0, 0, 0) };
+                assert_ne!(unsafe { GetWindowRgn(hwnd, rgn) }.0, 0);
+                assert!(!unsafe { PtInRegion(rgn, 0, 0) }.as_bool(), "Transparent corners must not take clicks");
+                unsafe {
+                    let _ = DeleteObject(rgn.into());
+                }
+            }
+        }
+        dock.set_capture_hidden(true);
+        for hwnd in handles {
+            let mut affinity = 0;
+            unsafe {
+                GetWindowDisplayAffinity(hwnd, &mut affinity)?;
+            }
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+        }
+        dock.set_capture_hidden(false);
+        dock.state.scale = 1.0;
+        dock.state.layout();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while dock.state.icons.pending() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            dock.state.icons.poll();
+        }
+        dock.state.load_icons();
+        dock.state.render();
+        if let Some(folder) = std::env::var_os("NI_THREE_DOCK_PREVIEW") {
+            let folder = std::path::PathBuf::from(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let surface = crate::ui::popup::PopupSurface::new((1920, 180))?;
+            let plan = super::super::dock_islands::plan(
+                windows::Win32::Foundation::RECT { left: 0, top: 0, right: 1920, bottom: 180 },
+                1.0,
+                48,
+                8,
+            );
+            surface.paint(&gpu, |p| {
+                p.fill_round_gradient(
+                    (0.0, 0.0, 1920.0, 180.0),
+                    0.0,
+                    rgba(0.06, 0.09, 0.16, 1.0),
+                    rgba(0.16, 0.22, 0.30, 1.0),
+                )?;
+                dock.state.islands.as_ref().unwrap().paint_preview(p, &plan)?;
+                let width = dock.state.size.0 as f32;
+                let bottom = dock.state.panel.3;
+                let old = p.push_offset((1920.0 - width) * 0.5, 172.0 - bottom);
+                dock.state.paint_content(p, 0.0);
+                p.set_transform(&old);
+                Ok(())
+            })?;
+            let mut pixels = surface.pixels();
+            for px in pixels.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let mut png =
+                png::Encoder::new(std::fs::File::create(folder.join("three-islands.png")).unwrap(), 1920, 180);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+        let entries = dock.state.entries.clone();
+        dock.state.entries = (0..32)
+            .map(|i| Entry {
+                pin: Pin { name: format!("App {i}"), target: format!("test-app-{i}.exe"), icon: String::new() },
+                pinned: true,
+                windows: Vec::new(),
+                icon: None,
+            })
+            .collect();
+        for scale in [1.0, 1.5, 2.0] {
+            dock.state.scale = scale;
+            dock.state.layout();
+            dock.state.render();
+            let rects = dock.state.rects.clone();
+            for (_, r) in rects {
+                dock.state.pointer = Some(((r.0 + r.2) * 0.5, r.3 - scale));
+                dock.state.render();
+                assert!(dock.state.panel.0 >= 0.0 && dock.state.panel.2 <= dock.state.size.0 as f32);
+                for pair in dock.state.rects.windows(2) {
+                    assert!(pair[0].1.2 <= pair[1].1.0 + 0.01);
+                }
+            }
+        }
+        dock.state.entries = entries;
+        config.three_islands = false;
+        dock.update(&config);
+        assert!(dock.state.islands.is_none());
+        for hwnd in handles {
+            assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        }
+        drop(dock);
         Ok(())
     }
 

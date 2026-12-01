@@ -21,6 +21,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 windows = { version = "0.62.2", features = [
     "Devices_Geolocation",
+    "Networking_Connectivity",
     "ApplicationModel",
     "Data_Xml_Dom",
     "Devices_Radios",

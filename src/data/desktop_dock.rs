@@ -54,6 +54,7 @@ impl SwitcherStyle {
 #[serde(default)]
 pub struct DockSettings {
     pub enabled: bool,
+    pub three_islands: bool,
     pub replace_taskbar: bool,
     pub experimental_capture: bool,
     pub auto_hide: bool,
@@ -92,6 +93,7 @@ impl Default for DockSettings {
         let windows = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
         Self {
             enabled: false,
+            three_islands: false,
             replace_taskbar: true,
             experimental_capture: false,
             auto_hide: false,

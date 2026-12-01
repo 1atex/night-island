@@ -46,3 +46,5 @@ mod winter_physics;
 mod winter_cap;
 
 mod winter_plow;
+
+pub(crate) mod dock_islands;

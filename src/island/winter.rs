@@ -55,9 +55,9 @@ impl App {
     pub(in crate::island) fn winter_tick(&mut self) {
         let (rect, radius) = self.winter_island_geometry(Instant::now());
         let visible = self.state != State::Hidden;
-        let dock = self.desktop_dock.as_ref().and_then(|dock| dock.snow_ledge());
+        let dock = self.desktop_dock.as_ref().map(|dock| dock.snow_ledges()).unwrap_or_default();
         if let Some(winter) = &mut self.winter
-            && let Err(error) = winter.tick(rect, visible, dock, self.state == State::Expanded, radius)
+            && let Err(error) = winter.tick(rect, visible, &dock, self.state == State::Expanded, radius)
         {
             crate::log_warn!("Winter desktop stopped: {error}");
             self.winter.take();

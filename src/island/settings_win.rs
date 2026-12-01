@@ -1206,6 +1206,7 @@ impl App {
                         | view::Sid::DockImportTaskbar
                         | view::Sid::DockMonitor
                         | view::Sid::DockAdd
+                        | view::Sid::DockSource
                         | view::Sid::DockTaskbar
                 ) {
                     self.desktop_dock_setting(id);

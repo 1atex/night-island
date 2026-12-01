@@ -130,6 +130,7 @@ impl App {
                 DockExperimentalCapture
                 | DockReplaceTaskbar
                 | DockEnabled
+                | DockThreeIslands
                 | DockAutoHide
                 | DockRunning
                 | DockDragToWindow

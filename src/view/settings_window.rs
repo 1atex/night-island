@@ -1400,6 +1400,9 @@ fn desktop_dock_items(ui: &UiState) -> Vec<Item> {
     let mut out = vec![
         Item::Heading("Desktop dock"),
         Item::Row(Sid::DockEnabled, "Enable desktop dock", Kind::Toggle),
+        Item::Row(Sid::DockThreeIslands, "Three islands (RustyFiles)", Kind::Toggle),
+        Item::Note("Start and search on the left, apps in the centre, system controls on the right."),
+        Item::Row(Sid::DockSource, "RustyFiles source and MIT license", Kind::Button),
         Item::Note("One process with Island. Enable after closing your other dock."),
         Item::Section("Capture protection"),
         Item::Row(Sid::DockExperimentalCapture, "Experimental capture protection", Kind::Toggle),

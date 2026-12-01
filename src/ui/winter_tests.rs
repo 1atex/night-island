@@ -200,7 +200,7 @@ fn native_winter_retains_shapes_and_releases_its_windows() -> Result<()> {
         radius: 8.0,
     };
     let island = (350.0, 160.0, 260.0, 38.0);
-    scene.ledges(island, true, true, None, &[front, rear], 16.0);
+    scene.ledges(island, true, true, &[], &[front, rear], 16.0);
     scene.snow.drifts.iter_mut().find(|d| d.ledge.id == 42).unwrap().depths.fill(7.0);
     for left in [380, 220, 460, 180] {
         front = occlusion::WindowEdge {
@@ -217,7 +217,7 @@ fn native_winter_retains_shapes_and_releases_its_windows() -> Result<()> {
             snow_cap: true,
             radius: 8.0,
         };
-        scene.ledges(island, true, true, None, &[front, rear], 16.0);
+        scene.ledges(island, true, true, &[], &[front, rear], 16.0);
         let front = occlusion::WindowEdge {
             handle: 77,
             rect: RECT { left, top: 280, right: left + 300, bottom: 540 },

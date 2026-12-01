@@ -296,7 +296,7 @@ impl Scene {
         island: (f32, f32, f32, f32),
         island_visible: bool,
         on_windows: bool,
-        dock: Option<(f32, f32, f32, f32, f32)>,
+        dock: &[(f32, f32, f32, f32, f32)],
         windows: &[WindowEdge],
         island_radius: f32,
     ) {
@@ -328,8 +328,8 @@ impl Scene {
         if island_visible {
             add(-2, island.0, island.1, island.2, island_radius);
         }
-        if let Some((x, y, width, _, radius)) = dock {
-            add(-3, x, y, width, radius);
+        for (index, &(x, y, width, _, radius)) in dock.iter().enumerate() {
+            add(-3 - index as isize, x, y, width, radius);
         }
         if on_windows {
             for window in windows {
@@ -721,7 +721,7 @@ impl Winter {
         &mut self,
         island: (f32, f32, f32, f32),
         visible: bool,
-        dock: Option<(f32, f32, f32, f32, f32)>,
+        dock: &[(f32, f32, f32, f32, f32)],
         expanded: bool,
         island_radius: f32,
     ) -> Result<()> {
@@ -817,7 +817,7 @@ impl Winter {
                         bottom: (island.1 + island.3).ceil() as i32,
                     });
                 }
-                if let Some((x, y, width, height, _)) = dock {
+                for &(x, y, width, height, _) in dock {
                     exclusions.push(RECT {
                         left: (x - 12.0 * scene.scale).floor() as i32,
                         top: (y + 2.0).floor() as i32,
