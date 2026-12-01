@@ -55,6 +55,7 @@ pub enum Sid {
 
     DockEnabled,
     DockThreeIslands,
+    DockHyperGlass,
     DockSource,
     DockReplaceTaskbar,
     DockExperimentalCapture,
@@ -607,6 +608,7 @@ pub(in crate::view) fn toggle_value(id: Sid, c: &Settings) -> bool {
         Sid::DockBlur => c.desktop_dock.blur,
         Sid::DockEnabled => c.desktop_dock.enabled,
         Sid::DockThreeIslands => c.desktop_dock.three_islands,
+        Sid::DockHyperGlass => c.desktop_dock.hyperglass_beta,
         Sid::DockAutoHide => c.desktop_dock.auto_hide,
         Sid::DockRunning => c.desktop_dock.show_running,
         Sid::DockFullscreen => c.desktop_dock.hide_fullscreen,
@@ -775,6 +777,7 @@ pub fn toggle_set(id: Sid, c: &mut Settings, on: bool) {
         Sid::DockBlur => c.desktop_dock.blur = on,
         Sid::DockEnabled => c.desktop_dock.enabled = on,
         Sid::DockThreeIslands => c.desktop_dock.three_islands = on,
+        Sid::DockHyperGlass => c.desktop_dock.hyperglass_beta = on,
         Sid::DockAutoHide => c.desktop_dock.auto_hide = on,
         Sid::DockRunning => c.desktop_dock.show_running = on,
         Sid::DockFullscreen => c.desktop_dock.hide_fullscreen = on,

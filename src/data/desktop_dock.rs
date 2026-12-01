@@ -55,6 +55,7 @@ impl SwitcherStyle {
 pub struct DockSettings {
     pub enabled: bool,
     pub three_islands: bool,
+    pub hyperglass_beta: bool,
     pub replace_taskbar: bool,
     pub experimental_capture: bool,
     pub auto_hide: bool,
@@ -94,6 +95,7 @@ impl Default for DockSettings {
         Self {
             enabled: false,
             three_islands: false,
+            hyperglass_beta: false,
             replace_taskbar: true,
             experimental_capture: false,
             auto_hide: false,

@@ -1,7 +1,7 @@
-RustyFiles — dock layout and magnification reference
+RustyFiles — dock layout, magnification and HyperGlass
 Source: https://github.com/gelenmedya/rustyfiles
 Reference revision: 7bf2a7c2c9540b5ebe50f557f28370bca92f5b13
-Adapted for Night Island: three-island placement, responsive side groups, raised-cosine icon magnification and dock material styling. The GPUI frontend and HyperGlass rendering engine are not redistributed.
+Adapted for Night Island: three-island placement, responsive side groups, raised-cosine icon magnification and dock material styling. Includes the original HyperGlass engine, HLSL shaders, adaptive tone logic and the hover spring. The GPUI frontend is not included.
 
 MIT License
 

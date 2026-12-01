@@ -79,6 +79,7 @@ struct State {
     content: Layer,
     backdrop: Option<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
     glass: Option<super::glass::Lens>,
+    hyperglass: super::dock_hyperglass::Surface,
     icon_bitmaps: RefCell<crate::ui::gfx::IconBitmapCache>,
     icons: apps::DockIconCache,
     _target: DesktopWindowTarget,
@@ -99,6 +100,8 @@ struct State {
     hint_label: Option<(usize, String)>,
     hint_alpha: f32,
     pointer: Option<(f32, f32)>,
+    magnification: rustyfiles_glass::magnify::Presence,
+    magnify_x: f32,
     hover: Option<usize>,
     pressed: Option<(usize, f32)>,
     dragging: bool,
@@ -201,15 +204,6 @@ pub(super) fn paint_material(
 ) -> Result<()> {
     let (r, g, b) = crate::ui::theme::hsv(config.tint_hue, config.tint_saturation, config.tint_brightness);
     let opacity = if config.blur { config.blur_opacity } else { config.opacity };
-    if config.three_islands {
-        p.fill_round_gradient(
-            panel,
-            radius,
-            rgba(0.13, 0.14, 0.17, opacity.max(0.45)),
-            rgba(0.08, 0.085, 0.10, opacity.max(0.45)),
-        )?;
-        return p.stroke_round_rect(panel, radius, 0.65 * s, rgba(1.0, 1.0, 1.0, 0.16));
-    }
     match material {
         Material::ClearGlass => {
             let alpha = 0.15 + 0.18 * opacity;
@@ -270,7 +264,7 @@ impl State {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), BACKDROP_REFRESH);
         }
-        if !(self.config.blur || self.glass.is_some()) || self.suppressed {
+        if self.hyperglass.running() || !(self.config.blur || self.glass.is_some()) || self.suppressed {
             return;
         }
         if let Some(glass) = &self.glass {
@@ -421,6 +415,9 @@ impl State {
         if suppressed != self.suppressed {
             self.suppressed = suppressed;
             self.sync_islands(self.reveal);
+            if suppressed {
+                self.hyperglass.sync(&self.config, self.panel, self.panel_radius(), false);
+            }
             self.enable_shortcut();
             if suppressed {
                 if self.switcher.as_ref().is_some_and(|s| !s.keyboard()) {
@@ -511,7 +508,10 @@ impl State {
     }
 
     fn layout(&mut self) {
-        if let Some((sprite, geometry)) = &self.backdrop {
+        if self.config.three_islands {
+            self.glass.take();
+        } else if let Some((sprite, geometry)) = &self.backdrop {
+            self.hyperglass.stop();
             super::glass::Lens::sync(&mut self.glass, sprite, geometry, self.scale);
         }
         let monitors = desktop::monitors();
@@ -533,7 +533,8 @@ impl State {
         if let Some(glass) = &self.glass {
             let _ = glass.resize(self.size);
         }
-        self.origin = (area.left + (area.right - area.left - self.size.0) / 2, area.bottom - height);
+        let centered = self.monitor.work.left + (self.monitor.work.right - self.monitor.work.left - self.size.0) / 2;
+        self.origin = (centered.clamp(area.left, (area.right - self.size.0).max(area.left)), area.bottom - height);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -604,24 +605,44 @@ impl State {
         self.reveal = hide;
         let bottom = height - (self.config.margin as f32 + 12.0) * s;
         let shift = hide * (icon * self.config.zoom + (self.config.margin as f32 + 24.0) * s);
-        let mut sizes = Vec::new();
-        for n in 0..shown {
-            let i = if n == count { self.entries.len() } else { self.offset + n };
-            let strength = self.pointer.filter(|_| self.config.zoom > 1.0).map_or(0.0, |p| {
-                let center =
-                    base_left + (n as f32 + 0.5) * pitch + if boundary.is_some_and(|b| n >= b) { gap } else { 0.0 };
-                let horizontal = if self.config.three_islands {
-                    super::dock_islands::bell(p.0 - center, pitch)
-                } else {
-                    let distance = ((p.0 - center) / (pitch * 1.8)).abs().min(1.0);
-                    0.5 + 0.5 * (std::f32::consts::PI * distance).cos()
-                };
-                let vertical =
-                    crate::ui::reveal::smooth_range(p.1, bottom - icon * self.config.zoom - 28.0 * s, bottom - icon);
-                horizontal * vertical
+        let now = super::dock_hyperglass::now_ms();
+        let presence = if self.config.three_islands {
+            self.magnification.set_duration(if self.config.animations && motion_allowed() {
+                rustyfiles_glass::magnify::FADE_MS
+            } else {
+                0
             });
-            let id = self.entries.get(i).map_or(i as u64, |entry| motion_key(&entry.pin.target, 1));
-            let zoom = self.feedback.follow(id, strength, 0.0, 180).clamp(0.0, 1.0);
+            if let Some((x, _)) = self.pointer.filter(|_| self.config.zoom > 1.0 && hide < 0.99) {
+                self.magnify_x = x;
+                self.magnification.enter(now);
+            } else {
+                self.magnification.leave(now);
+            }
+            self.magnification.value(now).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut sizes = Vec::with_capacity(shown);
+        for n in 0..shown {
+            let center =
+                base_left + (n as f32 + 0.5) * pitch + if boundary.is_some_and(|b| n >= b) { gap } else { 0.0 };
+            let zoom = if self.config.three_islands {
+                super::dock_islands::bell(self.magnify_x - center, pitch) * presence
+            } else {
+                let strength = self.pointer.filter(|_| self.config.zoom > 1.0).map_or(0.0, |p| {
+                    let distance = ((p.0 - center) / (pitch * 1.8)).abs().min(1.0);
+                    let horizontal = 0.5 + 0.5 * (std::f32::consts::PI * distance).cos();
+                    let vertical = crate::ui::reveal::smooth_range(
+                        p.1,
+                        bottom - icon * self.config.zoom - 28.0 * s,
+                        bottom - icon,
+                    );
+                    horizontal * vertical
+                });
+                let i = if n == count { self.entries.len() } else { self.offset + n };
+                let id = self.entries.get(i).map_or(i as u64, |entry| motion_key(&entry.pin.target, 1));
+                self.feedback.follow(id, strength, 0.0, 180).clamp(0.0, 1.0)
+            };
             sizes.push(icon * (1.0 + (self.config.zoom - 1.0) * zoom));
         }
         let (side_pad, vertical_pad) = if self.config.three_islands {
@@ -684,8 +705,15 @@ impl State {
         self.hint_alpha = self.feedback.follow(10_001, f32::from(show_hint), 0.0, 160).clamp(0.0, 1.0);
         let label = self.label_rect();
         self.sync_islands(hide);
+        self.hyperglass.sync(
+            &self.config,
+            self.panel,
+            self.panel_radius(),
+            self.allowed_visible && !self.suppressed && hide < 0.99,
+        );
         if let Some((backdrop, geometry)) = &self.backdrop {
-            let _ = backdrop.SetIsVisible((self.config.blur || self.glass.is_some()) && hide < 0.99);
+            let _ = backdrop
+                .SetIsVisible(!self.hyperglass.running() && (self.config.blur || self.glass.is_some()) && hide < 0.99);
             let _ = backdrop.SetOffset(Vector3 { X: self.panel.0, Y: self.panel.1, Z: 0.0 });
             let size = Vector2 { X: self.panel.2 - self.panel.0, Y: self.panel.3 - self.panel.1 };
             let _ = backdrop.SetSize(size);
@@ -696,7 +724,7 @@ impl State {
         if let Some(lens) = &self.glass {
             lens.point(self.pointer.map(|(x, y)| (x - self.panel.0, y - self.panel.1)));
         }
-        let _ = self.content.paint(&self.gpu, |p| self.paint_content(p, hide));
+        let _ = self.content.paint(&self.gpu, |p| self.paint_content(p, hide, !self.hyperglass.running()));
         let padding = 1.0 + s * 0.5;
         let mut shapes = vec![if hide > 0.99 {
             region_shape((0.0, height - 4.0 * s, width, height), 0.0, 0.0)
@@ -730,7 +758,11 @@ impl State {
         if self.transition_icon.as_ref().is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(200)) {
             self.transition_icon = None;
         }
-        if self.feedback.active() || self.transition_icon.is_some() {
+        if self.feedback.active()
+            || self.transition_icon.is_some()
+            || (self.config.three_islands && !self.magnification.settled(now))
+            || self.hyperglass.animating(self.config.animations && motion_allowed())
+        {
             self.request_frame();
         } else {
             self.frame_pending = false;
@@ -752,7 +784,7 @@ impl State {
         (left, 8.0 * s, left + label_width, 34.0 * s)
     }
 
-    fn paint_content(&self, p: &crate::ui::gfx::Painter, hide: f32) {
+    fn paint_content(&self, p: &crate::ui::gfx::Painter, hide: f32, background: bool) {
         let s = self.scale;
         let icon = self.config.icon_size as f32 * s;
         let width = self.size.0 as f32;
@@ -776,8 +808,15 @@ impl State {
             );
             return;
         }
-        let material = if self.glass.is_some() { Material::ClearGlass } else { Material::Classic };
-        let _ = paint_material(p, self.panel, self.panel_radius(), s, &self.config, material);
+        let palette = self.hyperglass.palette(self.config.animations && motion_allowed());
+        if self.config.three_islands {
+            if background {
+                let _ = palette.fill(p, self.panel, self.panel_radius(), &self.config);
+            }
+        } else {
+            let material = if self.glass.is_some() { Material::ClearGlass } else { Material::Classic };
+            let _ = paint_material(p, self.panel, self.panel_radius(), s, &self.config, material);
+        }
         let mut draw_order = self.rects.clone();
         if self.dragging {
             draw_order.sort_by_key(|(i, _)| self.pressed.is_some_and(|(pressed, _)| pressed == *i));
@@ -803,7 +842,11 @@ impl State {
                 let _ = p.fill_round_rect(
                     (rect.0 - 3.0 * s, rect.1 - 3.0 * s, rect.2 + 3.0 * s, rect.3 + 3.0 * s),
                     13.0 * s,
-                    rgba(1.0, 1.0, 1.0, 0.12 * glow),
+                    if self.config.three_islands {
+                        palette.plate(0.10 * glow)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.12 * glow)
+                    },
                 );
             }
             if self.dragging && self.pressed.is_some_and(|(index, _)| index == i) {
@@ -869,12 +912,18 @@ impl State {
                             radius
                         }) * s,
                         radius * s,
-                        rgba(1.0, 1.0, 1.0, (if active { 0.95 } else { 0.5 }) * running),
+                        if self.config.three_islands {
+                            palette.running_dot(active, running)
+                        } else {
+                            rgba(1.0, 1.0, 1.0, (if active { 0.95 } else { 0.5 }) * running)
+                        },
                     );
                 }
                 if self.config.separator && i > 0 && !entry.pinned && self.entries[i - 1].pinned {
                     let x = rect.0 - (self.divider_gap() + self.icon_spacing()) * 0.5;
-                    let (inset, ink) = if self.glass.is_some() {
+                    let (inset, ink) = if self.config.three_islands {
+                        (0.15, palette.plate(0.22))
+                    } else if self.glass.is_some() {
                         (0.05, rgba(0.08, 0.09, 0.12, 0.42))
                     } else {
                         (0.15, rgba(1.0, 1.0, 1.0, 0.2))
@@ -1269,6 +1318,9 @@ impl State {
             return;
         }
         self.feedback.set_enabled(self.config.animations && motion_allowed());
+        if self.hyperglass.poll() {
+            self.render();
+        }
         if self.scanned_at.elapsed() >= Duration::from_millis(200) {
             self.refresh(false);
         }
@@ -1706,6 +1758,7 @@ impl Dock {
             content,
             backdrop,
             glass: None,
+            hyperglass: super::dock_hyperglass::Surface::new(hwnd),
             icon_bitmaps: RefCell::default(),
             icons: apps::DockIconCache::new(),
             _target: target,
@@ -1726,6 +1779,8 @@ impl Dock {
             hint_label: None,
             hint_alpha: 0.0,
             pointer: None,
+            magnification: rustyfiles_glass::magnify::Presence::new(0),
+            magnify_x: 0.0,
             hover: None,
             pressed: None,
             dragging: false,
@@ -1787,6 +1842,9 @@ impl Dock {
         self.state.switcher.take();
         self.state.finish_flight();
         self.state.config = config.clone();
+        if !config.three_islands || !config.hyperglass_beta {
+            self.state.hyperglass.stop();
+        }
         self.state.sync_islands(self.state.reveal);
         self.state.pending_switch = None;
         self.state.configure_shortcut();
@@ -1917,9 +1975,7 @@ impl Dock {
         if let Some(preview) = &self.state.preview {
             preview.set_capture_hidden(hidden);
         }
-        unsafe {
-            let _ = SetWindowDisplayAffinity(self.state.hwnd, if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
-        }
+        let _ = rustyfiles_glass::set_capture_hidden(self.state.hwnd.0 as isize, hidden);
     }
 
     pub fn scale(&self) -> f32 {
@@ -1945,6 +2001,7 @@ impl Dock {
 impl Drop for Dock {
     fn drop(&mut self) {
         self.state.islands.take();
+        self.state.hyperglass.stop();
         self.state.file_registration.take();
         self.state.shortcut.take();
         self.state.switcher.take();
@@ -1960,6 +2017,7 @@ impl Drop for Dock {
             SetWindowLongPtrW(self.state.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.state.hwnd);
         }
+        rustyfiles_glass::forget_capture_policy(self.state.hwnd.0 as isize);
     }
 }
 
@@ -2791,18 +2849,46 @@ pub(super) mod tests {
                 48,
                 8,
             );
+            let width = dock.state.size.0 as f32;
+            let panel = dock.state.panel;
+            let offset = ((1920.0 - width) * 0.5, 172.0 - panel.3);
+            let centre = (panel.0 + offset.0, panel.1 + offset.1, panel.2 + offset.0, panel.3 + offset.1);
+            let sides = [plan.left, plan.right].map(|r| (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32));
+            let bounds = (0.0, 0.0, 1920.0, 180.0);
+            let mut backdrop = Vec::with_capacity(1920 * 180 * 4);
+            for y in 0..180 {
+                for x in 0..1920 {
+                    let bend = (x as f32 * 0.008 + y as f32 * 0.038).sin();
+                    let band = (bend.abs().powi(8) * 108.0) as u8;
+                    backdrop.extend_from_slice(&[80 + band, 38 + band / 2, 20 + band / 4, 255]);
+                }
+            }
+            let glass: Vec<_> = [sides[0], centre, sides[1]]
+                .into_iter()
+                .map(|r| {
+                    let w = (r.2 - r.0).round() as u32;
+                    let h = (r.3 - r.1).round() as u32;
+                    let image = rustyfiles_glass::render_offscreen(
+                        &backdrop,
+                        1920,
+                        180,
+                        (r.0.round() as i32, r.1.round() as i32, w, h),
+                        24.0,
+                        1.0,
+                        true,
+                    )
+                    .unwrap();
+                    (r, w, h, image)
+                })
+                .collect();
             surface.paint(&gpu, |p| {
-                p.fill_round_gradient(
-                    (0.0, 0.0, 1920.0, 180.0),
-                    0.0,
-                    rgba(0.06, 0.09, 0.16, 1.0),
-                    rgba(0.16, 0.22, 0.30, 1.0),
-                )?;
-                dock.state.islands.as_ref().unwrap().paint_preview(p, &plan)?;
-                let width = dock.state.size.0 as f32;
-                let bottom = dock.state.panel.3;
-                let old = p.push_offset((1920.0 - width) * 0.5, 172.0 - bottom);
-                dock.state.paint_content(p, 0.0);
+                p.image_wh(bounds, bounds, 0.0, 1920, 180, &backdrop)?;
+                for (rect, w, h, image) in &glass {
+                    p.image_wh(*rect, *rect, 0.0, *w, *h, image)?;
+                }
+                dock.state.islands.as_ref().unwrap().paint_preview(p, &plan, false)?;
+                let old = p.push_offset(offset.0, offset.1);
+                dock.state.paint_content(p, 0.0, false);
                 p.set_transform(&old);
                 Ok(())
             })?;
@@ -2815,6 +2901,55 @@ pub(super) mod tests {
             png.set_color(png::ColorType::Rgba);
             png.set_depth(png::BitDepth::Eight);
             png.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+        if std::env::var_os("NI_THREE_DOCK_LIVE_GLASS").is_some() {
+            let ids = [dock.state.hwnd, handles[0], handles[1]].map(|h| h.0 as isize);
+            dock.state.allowed_visible = true;
+            unsafe {
+                let _ = ShowWindow(dock.state.hwnd, SW_SHOWNOACTIVATE);
+            }
+            config.hyperglass_beta = true;
+            dock.update(&config);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                use rustyfiles_glass::GlassState;
+                let states = ids.map(rustyfiles_glass::state);
+                if states.iter().all(|s| *s == GlassState::Running) {
+                    eprintln!(
+                        "HyperGlass captured and presented all three islands with {:?}",
+                        rustyfiles_glass::capture_mode()
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline && !states.iter().any(|s| matches!(s, GlassState::Failed(_))),
+                    "{states:?}"
+                );
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            dock.set_capture_hidden(true);
+            config.hyperglass_beta = false;
+            dock.update(&config);
+            std::thread::sleep(Duration::from_millis(250));
+            for id in ids {
+                assert_eq!(rustyfiles_glass::state(id), rustyfiles_glass::GlassState::Off);
+                let mut affinity = 0;
+                unsafe { GetWindowDisplayAffinity(HWND(id as *mut _), &mut affinity)? };
+                assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            }
+            dock.set_capture_hidden(false);
+            dock.state.allowed_visible = false;
+            unsafe {
+                let _ = ShowWindow(dock.state.hwnd, SW_HIDE);
+            }
+            dock.state.sync_islands(0.0);
         }
         let entries = dock.state.entries.clone();
         dock.state.entries = (0..32)
@@ -2938,7 +3073,7 @@ pub(super) mod tests {
                 );
                 let surface = crate::ui::popup::PopupSurface::new(dock.state.size)?;
                 surface.paint(&gpu, |p| {
-                    dock.state.paint_content(p, 0.0);
+                    dock.state.paint_content(p, 0.0, true);
                     Ok(())
                 })?;
                 for (index, pixel) in surface.pixels().chunks_exact(4).enumerate() {
@@ -2970,7 +3105,7 @@ pub(super) mod tests {
                         (0.0, 0.0, dock.state.size.0 as f32, dock.state.size.1 as f32),
                         rgba(0.025, 0.06, 0.12, 1.0),
                     )?;
-                    dock.state.paint_content(p, 0.0);
+                    dock.state.paint_content(p, 0.0, true);
                     Ok(())
                 })?;
                 let mut pixels = surface.pixels();

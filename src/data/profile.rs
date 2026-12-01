@@ -134,10 +134,12 @@ impl Import {
             Content::Island(mut full) => {
                 full.tour_revision = current.tour_revision;
                 full.liquid_glass_beta = current.liquid_glass_beta;
+                full.desktop_dock.hyperglass_beta = current.desktop_dock.hyperglass_beta;
                 full.sanitize();
                 *full
             }
             Content::Dock(mut dock) => {
+                dock.hyperglass_beta = current.desktop_dock.hyperglass_beta;
                 dock.sanitize();
                 Settings { desktop_dock: dock, ..current.clone() }
             }
@@ -166,18 +168,21 @@ mod tests {
         let path = dir.join("profile.json");
         let mut source = Settings { liquid_glass_beta: true, ..Settings::default() };
         source.desktop_dock.icon_size = 66;
+        source.desktop_dock.hyperglass_beta = true;
         source.top_panel.volume = false;
         source.vpn_provider = super::super::settings::VpnProvider::Svoi;
         source.desktop_dock.pins[0].name = "Проводник".into();
         source.home_widget_sizes.insert(9, crate::data::home_widgets::WidgetSize::Tall4);
         let current = Settings { tour_revision: 42, ..Settings::default() };
+        let mut expected_dock = source.desktop_dock.clone();
+        expected_dock.hyperglass_beta = current.desktop_dock.hyperglass_beta;
         for scope in [Scope::Dock, Scope::Top, Scope::Island] {
             export(&path, &source, scope).unwrap();
             let restored = Import::read(&path, scope).unwrap().apply(&current);
             assert!(!restored.liquid_glass_beta);
             assert_eq!(
                 restored.desktop_dock,
-                if scope == Scope::Top { current.desktop_dock.clone() } else { source.desktop_dock.clone() }
+                if scope == Scope::Top { current.desktop_dock.clone() } else { expected_dock.clone() }
             );
             assert_eq!(
                 restored.top_panel,
@@ -189,7 +194,7 @@ mod tests {
                 assert_eq!(restored.vpn_provider, source.vpn_provider);
                 let dock_only = Import::read(&path, Scope::Dock).unwrap().apply(&current);
                 assert_eq!(dock_only.top_panel, current.top_panel);
-                assert_eq!(dock_only.desktop_dock, source.desktop_dock);
+                assert_eq!(dock_only.desktop_dock, expected_dock);
             } else {
                 assert!(Import::read(&path, Scope::Island).is_err());
             }

@@ -131,6 +131,7 @@ impl App {
                 | DockReplaceTaskbar
                 | DockEnabled
                 | DockThreeIslands
+                | DockHyperGlass
                 | DockAutoHide
                 | DockRunning
                 | DockDragToWindow

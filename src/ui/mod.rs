@@ -47,4 +47,5 @@ mod winter_cap;
 
 mod winter_plow;
 
+mod dock_hyperglass;
 pub(crate) mod dock_islands;

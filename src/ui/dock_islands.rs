@@ -160,7 +160,7 @@ struct State {
     _target: DesktopWindowTarget,
     _root: ContainerVisual,
     backdrop: Option<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
-    glass: Option<super::glass::Lens>,
+    hyperglass: super::dock_hyperglass::Surface,
     config: DockSettings,
     scale: f32,
     rect: RECT,
@@ -237,12 +237,9 @@ impl State {
         );
         let radius = ((rect.3 - rect.1) * 0.5).min(24.0 * s);
         self.feedback.set_enabled(self.config.animations && super::feedback::motion_allowed());
+        self.hyperglass.sync(&self.config, rect, radius, self.visible && self.hide < 0.99);
         if let Some((sprite, geometry)) = &self.backdrop {
-            super::glass::Lens::sync(&mut self.glass, sprite, geometry, s);
-            if let Some(glass) = &self.glass {
-                let _ = glass.resize(self.size);
-            }
-            let _ = sprite.SetIsVisible((self.config.blur || self.glass.is_some()) && self.hide < 0.99);
+            let _ = sprite.SetIsVisible(!self.hyperglass.running() && self.config.blur && self.hide < 0.99);
             let _ = sprite.SetOffset(Vector3 { X: rect.0, Y: rect.1, Z: 0.0 });
             let size = Vector2 { X: rect.2 - rect.0, Y: rect.3 - rect.1 };
             let _ = sprite.SetSize(size);
@@ -250,7 +247,7 @@ impl State {
             let _ = geometry.SetCornerRadius(Vector2 { X: radius, Y: radius });
         }
         let _ = self.content.paint(&self.gpu, |p| {
-            let _ = self.paint(p, rect, radius);
+            let _ = self.paint(p, rect, radius, !self.hyperglass.running());
         });
         unsafe {
             let region = CreateRoundRectRgn(
@@ -265,28 +262,21 @@ impl State {
                 let _ = DeleteObject(region.into());
             }
         }
-        if self.feedback.active() && !self.frame && self.visible {
+        let animating = self.hyperglass.animating(self.config.animations && super::feedback::motion_allowed());
+        if (self.feedback.active() || animating) && !self.frame && self.visible {
             self.frame = unsafe { SetTimer(Some(self.hwnd), 1, if self.config.economy { 33 } else { 16 }, None) } != 0;
         }
     }
 
-    fn paint(&self, p: &Painter, panel: Rect, radius: f32) -> Result<()> {
+    fn paint(&self, p: &Painter, panel: Rect, radius: f32, background: bool) -> Result<()> {
         if self.hide > 0.99 {
             return Ok(());
         }
         let s = self.scale;
-        super::desktop_dock::paint_material(
-            p,
-            panel,
-            radius,
-            s,
-            &self.config,
-            if self.glass.is_some() {
-                super::desktop_dock::Material::ClearGlass
-            } else {
-                super::desktop_dock::Material::Classic
-            },
-        )?;
+        let palette = self.hyperglass.palette(self.config.animations && super::feedback::motion_allowed());
+        if background {
+            palette.fill(p, panel, radius, &self.config)?;
+        }
         let width = (panel.2 - panel.0) / s;
         let height = (panel.3 - panel.1) / s;
         for (action, r) in parts(self.role, width, height) {
@@ -294,7 +284,7 @@ impl State {
             let alpha = self.feedback.sample(
                 200 + action as u64,
                 if self.pressed == Some(action) {
-                    0.20
+                    0.24
                 } else if self.hover == Some(action) {
                     0.10
                 } else {
@@ -304,9 +294,9 @@ impl State {
                 140,
             );
             if alpha > 0.001 {
-                p.fill_round_rect(r, 14.0 * s, rgba(1.0, 1.0, 1.0, alpha))?;
+                p.fill_round_rect(r, 14.0 * s, palette.plate(alpha))?;
             }
-            let ink = rgba(0.96, 0.97, 1.0, 0.95);
+            let ink = palette.text();
             match action {
                 Action::Start => {
                     let cx = (r.0 + r.2) * 0.5;
@@ -326,7 +316,7 @@ impl State {
                     }
                 }
                 Action::Search => {
-                    p.fill_round_rect(r, 15.0 * s, rgba(1.0, 1.0, 1.0, 0.065))?;
+                    p.fill_round_rect(r, 15.0 * s, palette.plate(0.10))?;
                     let field = r.2 - r.0 > 70.0 * s;
                     let g = if field { (r.0 + 8.0 * s, r.1, r.0 + 32.0 * s, r.3) } else { r };
                     p.glyph('\u{E721}', g, 17.0 * s, ink)?;
@@ -337,7 +327,7 @@ impl State {
                             12.0 * s,
                             DWRITE_FONT_WEIGHT_NORMAL,
                             windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
-                            rgba(0.9, 0.92, 0.96, 0.65),
+                            palette.secondary(),
                         )?;
                     }
                 }
@@ -372,7 +362,7 @@ impl State {
                         10.0 * s,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                        rgba(0.9, 0.92, 0.96, 0.65),
+                        palette.secondary(),
                     )?;
                 }
                 Action::Keyboard => p.text(
@@ -545,7 +535,7 @@ impl Side {
                 _target: target,
                 _root: root,
                 backdrop,
-                glass: None,
+                hyperglass: super::dock_hyperglass::Surface::new(hwnd),
                 config: DockSettings::default(),
                 scale: 1.0,
                 rect: RECT::default(),
@@ -592,6 +582,7 @@ impl Side {
             || state.scale != scale
             || state.size != size
             || state.config != *config
+            || state.visible != visible
             || (state.hide - hide).abs() > 0.0001;
         if state.rect != rect || state.size != size || state.scale != scale {
             state.rect = rect;
@@ -609,9 +600,6 @@ impl Side {
                 );
             }
             let _ = state.content.resize(size);
-            if let Some(glass) = &state.glass {
-                let _ = glass.resize(size);
-            }
         }
         if state.config != *config {
             state.config = config.clone();
@@ -619,9 +607,7 @@ impl Side {
         state.hide = hide;
         if state.hidden_capture != capture {
             state.hidden_capture = capture;
-            unsafe {
-                let _ = SetWindowDisplayAffinity(state.hwnd, if capture { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
-            }
+            let _ = rustyfiles_glass::set_capture_hidden(state.hwnd.0 as isize, capture);
         }
         if state.visible != visible {
             state.visible = visible;
@@ -637,17 +623,20 @@ impl Side {
         if visible || changed {
             state.refresh();
         }
-        if changed {
+        let material_changed = visible && state.hyperglass.poll();
+        if changed || material_changed {
             state.render();
         }
     }
 }
 impl Drop for Side {
     fn drop(&mut self) {
+        self.state.hyperglass.stop();
         unsafe {
             SetWindowLongPtrW(self.state.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.state.hwnd);
         }
+        rustyfiles_glass::forget_capture_policy(self.state.hwnd.0 as isize);
     }
 }
 
@@ -674,12 +663,13 @@ impl Islands {
         })
     }
     #[cfg(test)]
-    pub fn paint_preview(&self, p: &Painter, plan: &Plan) -> Result<()> {
+    pub fn paint_preview(&self, p: &Painter, plan: &Plan, background: bool) -> Result<()> {
         for (side, r) in [(&self.left, plan.left), (&self.right, plan.right)] {
             side.state.paint(
                 p,
                 (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32),
                 24.0 * side.state.scale,
+                background,
             )?;
         }
         Ok(())
@@ -692,10 +682,7 @@ impl Islands {
 
     pub fn set_capture(&self, hidden: bool) {
         for side in [&self.left, &self.right] {
-            unsafe {
-                let _ =
-                    SetWindowDisplayAffinity(side.state.hwnd, if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
-            }
+            let _ = rustyfiles_glass::set_capture_hidden(side.state.hwnd.0 as isize, hidden);
         }
     }
     pub fn snow_ledges(&self) -> Vec<(f32, f32, f32, f32, f32)> {

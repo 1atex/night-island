@@ -266,6 +266,6 @@ Optional top-panel controls add default-system-microphone mute status/toggle, th
 
 ### Dock credits / Источник Dock
 
-The optional three-island Dock layout and raised-cosine magnification are adapted from [RustyFiles](https://github.com/gelenmedya/rustyfiles), copyright © 2026 Özer Güzel (gelenmedya), under the MIT license. The full notice is in [assets/licenses/rustyfiles.txt](assets/licenses/rustyfiles.txt). The existing Dock remains available in settings. HyperGlass itself is not included; Island’s glass remains a separate opt-in beta.
+The optional three-island Dock layout and raised-cosine magnification are adapted from [RustyFiles](https://github.com/gelenmedya/rustyfiles), copyright © 2026 Özer Güzel (gelenmedya), under the MIT license. The full notice is in [assets/licenses/rustyfiles.txt](assets/licenses/rustyfiles.txt). The existing Dock remains available in settings. The three-island mode can use the original HyperGlass renderer via its separate, off-by-default beta switch. HyperGlass samples the local desktop for refraction. Its Windows Desktop Duplication fallback temporarily excludes the dock from screenshots and recordings.
 
-Режим Dock с тремя островками и увеличение иконок адаптированы из RustyFiles. Источник доступен в настройках Dock, полный текст MIT и авторство сохранены в файле лицензии.
+Режим Dock с тремя островками и увеличение иконок адаптированы из RustyFiles. В настройках Dock можно отдельно включить оригинальный рендер HyperGlass (бета). При резервном захвате Windows док временно скрывается со скриншотов и записей. Ссылка на исходники, полный текст MIT и авторство сохранены.

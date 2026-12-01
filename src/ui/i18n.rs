@@ -513,6 +513,10 @@ fn phrase(s: &str) -> Option<&'static str> {
         "Monitor" => "Монитор",
         "Desktop dock" => "Нижний док",
         "Three islands (RustyFiles)" => "Три островка (RustyFiles)",
+        "RustyFiles HyperGlass (beta)" => "HyperGlass из RustyFiles (бета)",
+        "Uses the RustyFiles glass renderer in Three Islands mode. The dock may be hidden in recordings when Windows requires the capture fallback." => {
+            "Стекло RustyFiles для режима трёх островков. При резервном способе захвата Windows док может пропасть из записи экрана."
+        }
         "Start and search on the left, apps in the centre, system controls on the right." => {
             "Пуск и поиск слева, приложения в центре, системные элементы справа."
         }
